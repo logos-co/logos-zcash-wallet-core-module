@@ -6144,6 +6144,34 @@
         "type": "github"
       }
     },
+    "logos-zakura-nix": {
+      "inputs": {
+        "logos-nix": [
+          "zakurad_module",
+          "logos-module-builder",
+          "logos-nix"
+        ],
+        "nixpkgs": [
+          "zakurad_module",
+          "logos-module-builder",
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay_4"
+      },
+      "locked": {
+        "lastModified": 1797454339,
+        "narHash": "sha256-YOitEZFXuDnAWCmVuAwG2SH/IkrNIBsdmMQ4WqtQIGg=",
+        "owner": "logos-co",
+        "repo": "logos-zakura-nix",
+        "rev": "c01c80b7b14dbef543def209e4755246a58324de",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-zakura-nix",
+        "type": "github"
+      }
+    },
     "logos-zebra-nix": {
       "inputs": {
         "logos-nix": [
@@ -6156,7 +6184,7 @@
           "logos-module-builder",
           "nixpkgs"
         ],
-        "rust-overlay": "rust-overlay_4"
+        "rust-overlay": "rust-overlay_5"
       },
       "locked": {
         "lastModified": 1797436555,
@@ -9630,6 +9658,7 @@
       "inputs": {
         "logos-module-builder": "logos-module-builder",
         "tor_module": "tor_module",
+        "zakurad_module": "zakurad_module",
         "zebrad_module": "zebrad_module"
       }
     },
@@ -9707,6 +9736,28 @@
     "rust-overlay_4": {
       "inputs": {
         "nixpkgs": [
+          "zakurad_module",
+          "logos-zakura-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1787713867,
+        "narHash": "sha256-ZRYTEvDb8QZLCHRoMyIZle9V3Bvw905m0teeo1RvI7M=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "494680f9ffa2b4bf9f2df0f442c7096e44adfa00",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "rust-overlay_5": {
+      "inputs": {
+        "nixpkgs": [
           "zebrad_module",
           "logos-zebra-nix",
           "nixpkgs"
@@ -9743,6 +9794,27 @@
       "original": {
         "owner": "logos-co",
         "repo": "logos-tor-module",
+        "type": "github"
+      }
+    },
+    "zakurad_module": {
+      "inputs": {
+        "logos-module-builder": [
+          "logos-module-builder"
+        ],
+        "logos-zakura-nix": "logos-zakura-nix"
+      },
+      "locked": {
+        "lastModified": 1797459629,
+        "narHash": "sha256-lZ4qI+9EjwM16gT9BxcXINo8eVEghvcYe8OkUtJDni0=",
+        "owner": "logos-co",
+        "repo": "logos-zakurad-module",
+        "rev": "f7ca14c90ede6750d4d4a09e3586ffbdf455b6c9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "logos-co",
+        "repo": "logos-zakurad-module",
         "type": "github"
       }
     },

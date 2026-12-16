@@ -15,6 +15,15 @@ pub(super) fn status(server: &str) -> impl Fn(tonic::Status) -> NetError + '_ {
     move |status| NetError::Status { server: server.into(), status }
 }
 
+/// True when a pruned local node refused a request because the block or tx fell below its
+/// retention window.
+pub fn is_pruned_error(err: &NetError) -> bool {
+    matches!(
+        err,
+        NetError::Status { status, .. } if status.message().to_ascii_lowercase().contains("pruned below retention window")
+    )
+}
+
 /// Each call of a tip poll gives up after this: polls are 30 s apart, and a stalled one would
 /// hold up the next.
 pub const TIP_CALL: Duration = Duration::from_secs(60);

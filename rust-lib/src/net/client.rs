@@ -9,7 +9,7 @@ use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tower::ServiceExt;
 use zcash_client_backend::proto::service::compact_tx_streamer_client::CompactTxStreamerClient;
 
-use super::ipc::{local_node, IpcChannel, TransportError, LOCAL_NODE_URL};
+use super::ipc::{is_local_node_url, local_node_for, IpcChannel, TransportError};
 use super::socks::{Isolation, ProxyAddr, Socks5hConnector};
 use super::tor::TorChannel;
 
@@ -76,7 +76,7 @@ pub enum Path {
 
 /// The path for a `class` call to `server`. An onion service takes Tor whatever the class.
 pub fn path(server: &str, proxy: &ProxyAddr, class: CallClass) -> Path {
-    if server == LOCAL_NODE_URL {
+    if is_local_node_url(server) {
         Path::Local
     } else if is_lan_url(server) {
         Path::Lan
@@ -166,13 +166,13 @@ pub fn is_lan_url(server: &str) -> bool {
 /// through the proxy, on the circuit `isolation` selects: the built-in Tor over IPC, which does
 /// the TLS itself, or the user's own over SOCKS. A server on the user's own network, one the
 /// proxy bypasses, or any but an onion for a class it dials directly, is dialled directly;
-/// `logos://zebrad_module` is the local node over IPC.
+/// `logos://zebrad_module` or `logos://zakurad_module` is a local node over IPC.
 pub async fn connect(server: &str, proxy: &ProxyAddr, class: CallClass, isolation: Isolation) -> Result<Client, NetError> {
     #[cfg(test)]
     dials::note(server, class);
     let path = path(server, proxy, class);
     if path == Path::Local {
-        let call = local_node().ok_or(NetError::NoLocalNode)?;
+        let call = local_node_for(server).ok_or(NetError::NoLocalNode)?;
         let channel = GrpcChannel::new(IpcChannel::new(call));
         return Ok(CompactTxStreamerClient::new(channel).max_decoding_message_size(16 * 1024 * 1024));
     }
@@ -325,7 +325,8 @@ mod tests {
             assert_eq!(path(rocks, &split, class), Path::Tor, "{class:?}");
             assert_eq!(path(lan, &split, class), Path::Lan, "{class:?}");
         }
-        assert_eq!(path(LOCAL_NODE_URL, &split, CallClass::Details), Path::Local);
+        assert_eq!(path(super::super::ipc::LOCAL_NODE_URL, &split, CallClass::Details), Path::Local);
+        assert_eq!(path(super::super::ipc::ZAKURA_NODE_URL, &split, CallClass::Details), Path::Local);
         let own = ProxyAddr::parse("socks5h://127.0.0.1:9050").unwrap().direct_for([CallClass::Sync]);
         assert_eq!((path(rocks, &own, CallClass::Sync), path(rocks, &own, CallClass::Tip)), (Path::Direct, Path::Socks));
         // Without directFor, every class goes through Tor, as before.
