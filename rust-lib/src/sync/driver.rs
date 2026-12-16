@@ -819,7 +819,7 @@ impl Syncer {
         }
         let from = self.progress.birthday.max(1);
         for account in db.get_account_ids().map_err(db_err)? {
-            for address in db.get_transparent_receivers(account, true, true).map_err(db_err)?.into_keys() {
+            for address in db.get_transparent_receivers(account, true, true).map_err(db_err)?.into_keys().filter_map(|r| r.legacy().copied()) {
                 if self.t_in_flight.len() >= at_once {
                     return Ok(());
                 }

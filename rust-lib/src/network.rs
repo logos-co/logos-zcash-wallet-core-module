@@ -29,26 +29,27 @@ pub struct RegtestHeights {
     pub nu6_2: Option<u32>,
     pub nu6_3: Option<u32>,
     pub nu7: Option<u32>,
+    #[serde(default)]
+    pub nu8: Option<u32>,
 }
 
 static REGTEST: OnceLock<LocalNetwork> = OnceLock::new();
 
 /// Sets the regtest upgrade heights once per process; later calls are ignored.
 pub fn configure_regtest(h: &RegtestHeights) {
-    let b = |v: Option<u32>| v.map(BlockHeight::from);
-    let _ = REGTEST.set(LocalNetwork {
-        overwinter: b(h.overwinter),
-        sapling: b(h.sapling),
-        blossom: b(h.blossom),
-        heartwood: b(h.heartwood),
-        canopy: b(h.canopy),
-        nu5: b(h.nu5),
-        nu6: b(h.nu6),
-        nu6_1: b(h.nu6_1),
-        nu6_2: b(h.nu6_2),
-        nu6_3: b(h.nu6_3),
-        nu7: b(h.nu7),
-    });
+    use NetworkUpgrade::*;
+    let steps: Vec<(NetworkUpgrade, BlockHeight)> = [
+        (Overwinter, h.overwinter), (Sapling, h.sapling), (Blossom, h.blossom), (Heartwood, h.heartwood),
+        (Canopy, h.canopy), (Nu5, h.nu5), (Nu6, h.nu6), (Nu6_1, h.nu6_1), (Nu6_2, h.nu6_2),
+        (Nu6_3, h.nu6_3), (Nu7, h.nu7), (Nu8, h.nu8),
+    ]
+    .into_iter()
+    .filter_map(|(nu, v)| v.map(|v| (nu, BlockHeight::from(v))))
+    .collect();
+    // Heights out of upgrade order leave regtest unconfigured.
+    if let Ok(net) = LocalNetwork::new(&steps) {
+        let _ = REGTEST.set(net);
+    }
 }
 
 pub fn regtest_configured() -> bool {
@@ -128,6 +129,17 @@ mod tests {
         assert_eq!(ZNetwork::Main.activation_height(NetworkUpgrade::Nu7), Some(BlockHeight::from(3_543_405)));
         assert_eq!(ZNetwork::Main.branch_id_hex(BlockHeight::from(3_543_405)), "77190ad9");
         assert_ne!(ZNetwork::Main.branch_id_hex(BlockHeight::from(3_543_404)), "77190ad9");
+    }
+
+    #[test]
+    fn branch_after_nu8() {
+        // NU8 activates on mainnet at 3,685,000 and testnet at 4,726,000, branch 0x42e13092.
+        assert_eq!(ZNetwork::Main.branch_id_hex(BlockHeight::from(3_685_000)), "42e13092");
+        assert_eq!(ZNetwork::Main.branch_id_hex(BlockHeight::from(3_684_999)), "77190ad9");
+        assert_eq!(ZNetwork::Test.branch_id_hex(BlockHeight::from(4_726_000)), "42e13092");
+        // A server whose tip is the block below activation reports either branch.
+        assert!(ZNetwork::Main.accepts_branch("42e13092", 3_684_999));
+        assert!(!ZNetwork::Main.accepts_branch("77190ad9", 3_685_000));
     }
 
     #[test]
