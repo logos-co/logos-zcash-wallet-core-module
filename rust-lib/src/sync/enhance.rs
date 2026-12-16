@@ -96,7 +96,10 @@ pub async fn fetch(
         TransactionDataRequest::TransactionsInvolvingAddress(r) => {
             // The protocol needs both ends; an open range ends at the tip.
             let end = r.block_range_end().map_or(tip, |e| u32::from(e) - 1);
-            let txs = address_txs(&mut c, params, server, r.address().encode(&params), u32::from(r.block_range_start()), end, tip).await?;
+            // A post-quantum receiver has no address a server can look up.
+            let receiver = r.address();
+            let Some(addr) = receiver.legacy() else { return Ok(Fetched::Txs(vec![])) };
+            let txs = address_txs(&mut c, params, server, addr.encode(&params), u32::from(r.block_range_start()), end, tip).await?;
             Ok(Fetched::Txs(txs))
         }
     }

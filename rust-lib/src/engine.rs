@@ -808,8 +808,9 @@ fn transparent_funds<C: std::borrow::Borrow<rusqlite::Connection>>(db: &wallet::
     let mut rows: Vec<Value> = balances
         .into_iter()
         .filter(|(_, (_, b))| b.total().into_u64() > 0 || b.uneconomic_value().into_u64() > 0)
-        .map(|(addr, (_, b))| {
-            json!({"address": addr.encode(db.params()), "spendable": zat(b.spendable_value()), "total": zat(b.total()),
+        .filter_map(|(addr, (_, b))| Some((addr.legacy()?.encode(db.params()), b)))
+        .map(|(address, b)| {
+            json!({"address": address, "spendable": zat(b.spendable_value()), "total": zat(b.total()),
                    "uneconomic": zat(b.uneconomic_value())})
         })
         .collect();

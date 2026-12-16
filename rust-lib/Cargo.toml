@@ -22,19 +22,19 @@ zcash_client_backend = { version = "=0.25.0", default-features = false, features
     "lightwalletd-tonic-tls-webpki-roots",
 ] }
 zcash_client_sqlite = { version = "=0.23.0", features = ["orchard", "transparent-inputs"] }
-zcash_keys = { version = "=0.17.0", features = ["orchard", "transparent-inputs"] }
-zcash_protocol = { version = "=0.11.0", features = ["local-consensus"] }
-zcash_primitives = "=0.31.0"
-zcash_proofs = { version = "=0.31.0", default-features = false, features = ["local-prover", "multicore"] }
+zcash_keys = { version = "=0.18.0", features = ["orchard", "transparent-inputs"] }
+zcash_protocol = { version = "=0.12.0", features = ["local-consensus"] }
+zcash_primitives = "=0.32.0"
+zcash_proofs = { version = "=0.32.0", default-features = false, features = ["local-prover", "multicore"] }
 zcash_pool_migration = { version = "=0.2.0", features = ["wallet"] }
-zcash_address = "=0.14.0"
-zcash_transparent = "=0.11.0"
-zip321 = "=0.10.0"
+zcash_address = "=0.15.0"
+zcash_transparent = "=0.13.0"
+zip321 = "=0.11.0"
 pczt = "=0.10.0"
 zip32 = "0.3"
 shardtree = "0.8"
-sapling = { package = "sapling-crypto", version = "0.9" }
-orchard = "0.16"
+sapling = { package = "sapling-crypto", version = "0.10" }
+orchard = "0.17"
 
 # Storage: the same rusqlite as zcash_client_sqlite, switched to SQLCipher for the whole graph.
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher"] }
@@ -88,3 +88,20 @@ test-dial = []
 
 [profile.release]
 panic = "unwind"
+
+# NU8: no zcash_client_backend/sqlite release builds on zcash_protocol 0.12 yet, so the whole
+# librustzcash cohort comes from one main commit. Drop this once they are released.
+[patch.crates-io]
+zcash_client_backend = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_client_sqlite = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_pool_migration = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_keys = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_primitives = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_proofs = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_address = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zcash_encoding = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+zip321 = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+pczt = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }
+equihash = { git = "https://github.com/zcash/librustzcash", rev = "3479db432b4bf51a87d0d73c426c8963d82f7418" }

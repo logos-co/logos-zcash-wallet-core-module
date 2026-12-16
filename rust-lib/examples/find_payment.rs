@@ -228,7 +228,7 @@ async fn one_tx(
     println!(
         "version {:?}, transparent outs {}, sapling outputs {}, orchard actions {}, ironwood actions {}, expiry {}",
         tx.version(),
-        tx.transparent_bundle().map_or(0, |b| b.vout.len()),
+        tx.transparent_bundle().map_or(0, |b| b.vout().len()),
         tx.sapling_bundle().map_or(0, |b| b.shielded_outputs().len()),
         tx.orchard_bundle().map_or(0, |b| b.actions().len()),
         tx.ironwood_bundle().map_or(0, |b| b.actions().len()),

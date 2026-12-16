@@ -122,7 +122,7 @@ pub fn propose_shield_all(db: &mut Db, params: ZNetwork, account: AccountUuid) -
     let mut addrs: Vec<String> = balances
         .into_iter()
         .filter(|(_, (_, b))| b.spendable_value().into_u64() >= SHIELDING_THRESHOLD)
-        .map(|(a, _)| a.encode(&params))
+        .filter_map(|(a, _)| a.legacy().map(|a| a.encode(&params)))
         .collect();
     addrs.sort();
     if addrs.is_empty() {
@@ -162,8 +162,8 @@ pub fn propose_shield(db: &mut Db, params: ZNetwork, account: AccountUuid, addre
 
 /// A transparent output worth no more than ZIP 317 charges to spend it: wallets leave it out of
 /// their balance (zcash_client_sqlite's uneconomic value), so its recipient cannot use it.
-pub fn uneconomic(pool: PoolType, amount: u64) -> bool {
-    pool == PoolType::Transparent && amount <= zcash_primitives::transaction::fees::zip317::MARGINAL_FEE.into_u64()
+pub fn uneconomic(params: &ZNetwork, target: BlockHeight, pool: PoolType, amount: u64) -> bool {
+    pool == PoolType::Transparent && amount <= zcash_primitives::transaction::fees::zip317::marginal_fee(params, target).into_u64()
 }
 
 fn pool_name(p: PoolType) -> &'static str {
@@ -206,16 +206,21 @@ pub fn request(params: ZNetwork, input: &SendInput) -> Result<TransactionRequest
     TransactionRequest::new(payments).map_err(|e| format!("{e:?}"))
 }
 
-/// The expiry for a transaction targeting `target`: 120 blocks after NU7, 40 before it,
-/// never past the block before activation; within 3 blocks of NU7 the send waits.
+/// The expiry for a transaction targeting `target`: 120 blocks from NU7 on, 40 before it,
+/// never past the block before the next upgrade (NU7 or NU8); within 3 blocks of one the send waits.
 pub fn expiry_for(params: &ZNetwork, target: BlockHeight) -> Result<BlockHeight, String> {
-    match params.activation_height(NetworkUpgrade::Nu7) {
-        Some(nu7) if target >= nu7 => Ok(target + EXPIRY_AFTER_NU7),
-        Some(nu7) if u32::from(nu7) - u32::from(target) <= 3 => {
-            Err("a network upgrade activates within 3 blocks; send after it".into())
-        }
-        Some(nu7) => Ok((target + EXPIRY_BEFORE_NU7).min(nu7 - 1)),
-        None => Ok(target + EXPIRY_BEFORE_NU7),
+    let delta = match params.activation_height(NetworkUpgrade::Nu7) {
+        Some(nu7) if target >= nu7 => EXPIRY_AFTER_NU7,
+        _ => EXPIRY_BEFORE_NU7,
+    };
+    let next = [NetworkUpgrade::Nu7, NetworkUpgrade::Nu8]
+        .into_iter()
+        .filter_map(|nu| params.activation_height(nu))
+        .find(|h| target < *h);
+    match next {
+        Some(h) if u32::from(h) - u32::from(target) <= 3 => Err("a network upgrade activates within 3 blocks; send after it".into()),
+        Some(h) => Ok((target + delta).min(h - 1)),
+        None => Ok(target + delta),
     }
 }
 
@@ -289,7 +294,7 @@ pub fn preview<N>(params: &ZNetwork, p: &Proposal<StandardFeeRule, N>, expiry: B
                 "address": pay.recipient_address().encode(),
                 "amount": amount,
                 "pool": pool_name(pool),
-                "uneconomic": uneconomic(pool, amount),
+                "uneconomic": uneconomic(params, p.min_target_height().into(), pool, amount),
                 "memo": pay.memo().and_then(|m| String::from_utf8(m.as_slice().iter().copied().take_while(|b| *b != 0).collect()).ok()),
             }));
         }
@@ -398,10 +403,23 @@ mod tests {
     }
 
     #[test]
+    fn expiry_stays_below_mainnet_nu8() {
+        let p = ZNetwork::Main;
+        let nu8 = p.activation_height(NetworkUpgrade::Nu8).unwrap();
+        assert_eq!(u32::from(nu8), 3_685_000);
+        assert_eq!(expiry_for(&p, nu8 - 200).unwrap(), nu8 - 200 + 120);
+        assert_eq!(expiry_for(&p, nu8 - 100).unwrap(), nu8 - 1);
+        assert!(expiry_for(&p, nu8 - 3).is_err());
+        assert_eq!(expiry_for(&p, nu8 + 5).unwrap(), nu8 + 5 + 120);
+    }
+
+    #[test]
     fn transparent_dust_is_uneconomic() {
-        assert!(uneconomic(PoolType::Transparent, 100) && uneconomic(PoolType::Transparent, 5_000));
-        assert!(!uneconomic(PoolType::Transparent, 5_001));
-        assert!(!uneconomic(PoolType::Shielded(ShieldedPool::Ironwood), 100));
+        // ZIP 2009: 5,000 per action below mainnet height 3,590,000, 1,000 from it.
+        let (p, before, after) = (ZNetwork::Main, BlockHeight::from(3_589_999), BlockHeight::from(3_590_000));
+        assert!(uneconomic(&p, before, PoolType::Transparent, 5_000) && !uneconomic(&p, before, PoolType::Transparent, 5_001));
+        assert!(uneconomic(&p, after, PoolType::Transparent, 1_000) && !uneconomic(&p, after, PoolType::Transparent, 1_001));
+        assert!(!uneconomic(&p, after, PoolType::Shielded(ShieldedPool::Ironwood), 100));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use zcash_pool_migration::engine::{
 use zcash_pool_migration::satisfiability::{advance_migration, AdvanceConfig, DuenessTargets, ReorgSettleDepth, ReplanThreshold};
 use zcash_pool_migration::state::{AdvanceStep, StepKind};
 use zcash_pool_migration::wallet::{WalletMigration, WalletMigrationProver};
-use zcash_primitives::transaction::fees::zip317::{GRACE_ACTIONS, MARGINAL_FEE};
+use zcash_primitives::transaction::fees::zip317::{marginal_fee, GRACE_ACTIONS};
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
 use zcash_protocol::zip318::BlockSpacing;
 
@@ -30,7 +30,7 @@ use crate::wallet::Db;
 
 /// Ten blocks of settling before a displacement counts as permanent, as zcash-devtool uses.
 const REORG_SETTLE_DEPTH: ReorgSettleDepth = ReorgSettleDepth::new(10);
-/// No part of a run may broadcast within this many blocks plus two hours of NU7.
+/// No part of a run may broadcast within this many blocks plus two hours of the next upgrade.
 const NU7_GUARD_BLOCKS: u32 = 576;
 
 pub type Store<'c> = PoolMigrations<&'c mut Connection, ZNetwork, SystemClock>;
@@ -48,9 +48,17 @@ fn ufvk(db: &Db, account: AccountUuid) -> Result<zcash_keys::keys::UnifiedFullVi
     acct.ufvk().cloned().ok_or_else(|| "the account has no full viewing key".into())
 }
 
-/// The NU7 height a run must stay clear of.
+/// NU7's height, which sets the block spacing the preview counts time in.
 fn nu7_height(params: &ZNetwork) -> Option<u32> {
     params.activation_height(NetworkUpgrade::Nu7).map(u32::from)
+}
+
+/// The first of NU7 and NU8 above `tip`, which a run must stay clear of.
+fn next_upgrade(params: &ZNetwork, tip: u32) -> Option<(NetworkUpgrade, u32)> {
+    [NetworkUpgrade::Nu7, NetworkUpgrade::Nu8]
+        .into_iter()
+        .filter_map(|nu| params.activation_height(nu).map(|h| (nu, u32::from(h))))
+        .find(|(_, h)| tip < *h)
 }
 
 /// Blocks in two hours, at the spacing in force at `h`.
@@ -77,13 +85,15 @@ pub fn preview(params: &ZNetwork, plan: &MigrationPlan, tip: u32) -> Value {
         .collect();
     let last = plan.schedule().iter().map(|s| u32::from(s.broadcast_height())).max().unwrap_or(tip);
     // ZIP 317 per transaction: the marginal fee for every action, with a two-action floor.
+    let fee = marginal_fee(params, BlockHeight::from(tip + 1)).into_u64();
     let fee_total: u64 = plan
         .planned_transactions()
         .iter()
-        .map(|t| MARGINAL_FEE.into_u64() * u64::from(t.actions().max(GRACE_ACTIONS as u32)))
+        .map(|t| fee * u64::from(t.actions().max(GRACE_ACTIONS as u32)))
         .sum();
     let nu7 = nu7_height(params);
-    let crosses_nu7 = nu7.is_some_and(|h| tip < h && last + NU7_GUARD_BLOCKS + two_hours_of_blocks(params, last) >= h);
+    let next = next_upgrade(params, tip);
+    let crosses = next.filter(|(_, h)| last + NU7_GUARD_BLOCKS + two_hours_of_blocks(params, last) >= *h);
     let mut v = json!({
         "network": params.name(),
         "amountsMadePublic": crossing,
@@ -101,8 +111,10 @@ pub fn preview(params: &ZNetwork, plan: &MigrationPlan, tip: u32) -> Value {
         "firstBroadcast": plan.schedule().iter().map(|s| u32::from(s.broadcast_height())).min(),
         "lastBroadcast": last,
         "chainTip": tip,
-        "crossesNu7": crosses_nu7,
+        "crossesNu7": crosses.is_some_and(|(nu, _)| nu == NetworkUpgrade::Nu7),
         "nu7Height": nu7,
+        "crossesUpgrade": crosses.map(|(nu, _)| nu.to_string()),
+        "upgradeHeight": crosses.map(|(_, h)| h),
     });
     let digest = blake2b_simd::Params::new().hash_length(32).personal(b"LogosZcashMigPrv").hash(v.to_string().as_bytes());
     v["digest"] = json!(hex::encode(digest.as_bytes()));
@@ -110,8 +122,8 @@ pub fn preview(params: &ZNetwork, plan: &MigrationPlan, tip: u32) -> Value {
 }
 
 /// Signs every transaction of the run with the account's Orchard spend authority, which
-/// lives for this call only, and stores the run. Refused across NU7 (ZIP 318 has no rule
-/// for it; parts signed for NU6.3 would die at activation).
+/// lives for this call only, and stores the run. Refused across NU7 or NU8 (ZIP 318 has no
+/// rule for it; parts signed before an upgrade die at its activation).
 pub fn commit(
     db: &Db,
     conn: &mut Connection,
@@ -121,8 +133,8 @@ pub fn commit(
     preview: &Value,
     phrase: &Phrase,
 ) -> Result<Value, String> {
-    if preview["crossesNu7"].as_bool() == Some(true) {
-        return Err("this run would still be broadcasting when NU7 activates; start it after the upgrade".into());
+    if let Some(nu) = preview["crossesUpgrade"].as_str() {
+        return Err(format!("this run would still be broadcasting when {nu} activates; start it after the upgrade"));
     }
     let acct = db.get_account(account).map_err(|e| e.to_string())?.ok_or("account missing")?;
     let index = match acct.source() {
@@ -134,7 +146,7 @@ pub fn commit(
     let target = db.chain_height().map_err(|e| e.to_string())?.ok_or("the wallet is not synced")? + 1;
     let store = store(conn, params, account)?;
     let mut migration = WalletMigration::new(db, account, ufvk(db, account)?, store);
-    let state = commit_preparation(&params, target, &mut migration, usk.orchard(), plan, &mut rng(), ReplanThreshold::DEFAULT)
+    let state = commit_preparation(&params, target, &mut migration, usk.orchard().ok_or("the account has no Orchard key")?, plan, &mut rng(), ReplanThreshold::DEFAULT)
         .map_err(|e| e.to_string())?;
     Ok(json!({"status": state.status().as_ref(), "transactions": state.transactions().len()}))
 }

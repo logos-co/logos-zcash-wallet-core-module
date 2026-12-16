@@ -26,7 +26,7 @@ fn main() {
             zcash_keys::keys::ReceiverRequirement::Omit,
         ))
         .unwrap();
-    use zcash_transparent::keys::{IncomingViewingKey, NonHardenedChildIndex};
+    use zcash_keys::keys::transparent::{IncomingViewingKey, NonHardenedChildIndex};
     let taddr = ufvk.p2pkh().unwrap().derive_external_ivk().unwrap().derive_address(NonHardenedChildIndex::ZERO).unwrap();
     println!("{}", serde_json::json!({
         "phrase": phrase.as_str(),

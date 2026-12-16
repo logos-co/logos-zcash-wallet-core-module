@@ -1,5 +1,5 @@
 #!/bin/bash
-# A local regtest chain for the wallet tests: zebrad (7.0.0-rc.0 or later, PoW off on regtest)
+# A local regtest chain for the wallet tests: zebrad (8.0.0 or later for NU8, PoW off on regtest)
 # plus two lightwalletd on loopback, standing in for two operators.
 #   chain.sh start <miner address>   (re)start zebrad mining to that address, and both lightwalletd
 #   chain.sh prepare <ua> <taddr>    mine the test chain: Orchard coinbase, transparent, Ironwood
@@ -15,8 +15,9 @@ LWD_PORTS=(29061 29063)
 # sed reads the numbers taken from JSON, so the script needs only curl and perl.
 json_num() { sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p"; }
 NU6_3=$(json_num nu6_3 < "$HERE/regtest.json")
-# Empty when regtest.json has "nu7": null; zebrad then never activates NU7.
+# Empty when regtest.json has "nu7" (or "nu8") null; zebrad then never activates it.
 NU7=$(json_num nu7 < "$HERE/regtest.json")
+NU8=$(json_num nu8 < "$HERE/regtest.json")
 # Own session, so stopping whatever started the chain does not take it down. perl execs the
 # daemon, so `$!` is the daemon's own PID. Git Bash on Windows has no sessions to leave; it
 # runs native daemons, whose Windows PIDs taskkill needs, and they read Windows paths.
@@ -62,6 +63,7 @@ NU6 = 1
 "NU6.2" = 1
 "NU6.3" = $NU6_3
 ${NU7:+NU7 = $NU7}
+${NU8:+NU8 = $NU8}
 [rpc]
 listen_addr = "$RPC"
 enable_cookie_auth = false
