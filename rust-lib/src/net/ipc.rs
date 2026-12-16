@@ -1,6 +1,7 @@
-//! The local node over Logos IPC. gRPC calls travel as framed bytes to `zebrad_module`, which
-//! answers them from Zebra's own lightwalletd service in memory: no port is opened.
+//! The local node over Logos IPC. gRPC calls travel as framed bytes to `zebrad_module`
+//! or `zakurad_module`, which answer them from an in-memory lightwalletd service: no port is opened.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,8 +11,23 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use http_body_util::BodyExt;
 
-/// The route URL that selects the local node.
+/// The route URLs that select local nodes over Logos IPC.
 pub const LOCAL_NODE_URL: &str = "logos://zebrad_module";
+pub const ZAKURA_NODE_URL: &str = "logos://zakurad_module";
+pub const ZEBRAD_MODULE: &str = "zebrad_module";
+pub const ZAKURAD_MODULE: &str = "zakurad_module";
+
+pub fn local_module_name(url: &str) -> Option<&'static str> {
+    match url {
+        LOCAL_NODE_URL => Some(ZEBRAD_MODULE),
+        ZAKURA_NODE_URL => Some(ZAKURAD_MODULE),
+        _ => None,
+    }
+}
+
+pub fn is_local_node_url(url: &str) -> bool {
+    local_module_name(url).is_some()
+}
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -34,15 +50,26 @@ pub trait GrpcCall: Send + Sync {
     fn call(&self, path: &str, body: &[u8]) -> (i32, String, Vec<u8>);
 }
 
-static LOCAL_NODE: RwLock<Option<Arc<dyn GrpcCall>>> = RwLock::new(None);
+static LOCAL_NODES: LazyLock<RwLock<BTreeMap<String, Arc<dyn GrpcCall>>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
-/// Installed by the module glue, which owns the IPC client.
+/// Registers a named local-node IPC handler (`zebrad_module` or `zakurad_module`).
+pub fn register_local_node(module: &str, call: Arc<dyn GrpcCall>) {
+    LOCAL_NODES.write().unwrap().insert(module.to_string(), call);
+}
+
+/// Installed by the module glue for the default local node (`zebrad_module`).
 pub fn set_local_node(call: Arc<dyn GrpcCall>) {
-    *LOCAL_NODE.write().unwrap() = Some(call);
+    register_local_node(ZEBRAD_MODULE, call);
 }
 
 pub fn local_node() -> Option<Arc<dyn GrpcCall>> {
-    LOCAL_NODE.read().unwrap().clone()
+    LOCAL_NODES.read().unwrap().get(ZEBRAD_MODULE).cloned()
+}
+
+pub fn local_node_for(url: &str) -> Option<Arc<dyn GrpcCall>> {
+    let module = local_module_name(url)?;
+    LOCAL_NODES.read().unwrap().get(module).cloned()
 }
 
 static CLOSED: AtomicBool = AtomicBool::new(false);
@@ -166,6 +193,21 @@ mod tests {
         assert_eq!(tip.height, 4242);
         let e = c.get_lightd_info(zcash_client_backend::proto::service::Empty {}).await.unwrap_err();
         assert_eq!((e.code(), e.message()), (tonic::Code::Unavailable, "node is not running"));
+
+        // Register distinct local providers and confirm URL-based IPC dispatch.
+        struct FakeNamed(&'static str);
+        impl GrpcCall for FakeNamed {
+            fn call(&self, _path: &str, _body: &[u8]) -> (i32, String, Vec<u8>) {
+                (14, self.0.into(), vec![])
+            }
+        }
+        register_local_node(ZEBRAD_MODULE, Arc::new(FakeNamed("zebra")));
+        register_local_node(ZAKURAD_MODULE, Arc::new(FakeNamed("zakura")));
+        let mut cz = CompactTxStreamerClient::new(IpcChannel::new(local_node_for(LOCAL_NODE_URL).unwrap()));
+        let mut ck = CompactTxStreamerClient::new(IpcChannel::new(local_node_for(ZAKURA_NODE_URL).unwrap()));
+        assert_eq!(cz.get_latest_block(ChainSpec {}).await.unwrap_err().message(), "zebra");
+        assert_eq!(ck.get_latest_block(ChainSpec {}).await.unwrap_err().message(), "zakura");
+        assert!(local_node_for("https://zec.rocks:443").is_none());
 
         // Last, since closing is for good: a call waiting on the node answers at once.
         let (release, rx) = std::sync::mpsc::channel();

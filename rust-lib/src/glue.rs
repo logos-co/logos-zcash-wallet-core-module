@@ -215,7 +215,8 @@ impl ZcashWalletCoreModule for ZcashWalletCoreModuleImpl {
                 .flatten()
                 .find(|d| d.join("sapling-spend.params").is_file())
         });
-        crate::net::ipc::set_local_node(Arc::new(ZebradIpc::default()));
+        crate::net::ipc::register_local_node(crate::net::ipc::ZEBRAD_MODULE, Arc::new(ZebradIpc::default()));
+        crate::net::ipc::register_local_node(crate::net::ipc::ZAKURAD_MODULE, Arc::new(ZakuradIpc::default()));
         crate::net::tor::set_tor(Arc::new(TorIpc::default()));
         let _ = self.engine.set(Engine::new(dir.join("wallets"), sink, None, params));
     }
@@ -290,41 +291,63 @@ impl crate::net::tor::TorRequests for TorIpc {
     }
 }
 
-/// zebrad_module, an OPTIONAL dependency: the local node, reached over Logos IPC. Every
-/// failure to reach it is answered as UNAVAILABLE, which the sync loop backs off from.
-/// The client is made on first use and kept: each new one opens its own connection.
+/// zebrad_module and zakurad_module, OPTIONAL dependencies: local nodes reached over Logos IPC.
+/// Failures to reach either answer as UNAVAILABLE, which the sync loop backs off from.
+const LOCAL_NODE_BUDGET: std::time::Duration = std::time::Duration::from_secs(150);
+
+type IpcReply = std::sync::mpsc::SyncSender<Result<String, logos_rust_sdk::LogosError>>;
+
+fn ipc_grpc_call(module: &str, send: impl FnOnce(IpcReply)) -> (i32, String, Vec<u8>) {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let unavailable = |e: String| (14, e, Vec::new());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    send(tx);
+    let reply = match rx.recv_timeout(LOCAL_NODE_BUDGET + std::time::Duration::from_secs(5)) {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return unavailable(format!("{module}: {e}")),
+        Err(_) => return unavailable(format!("{module} did not answer")),
+    };
+    let v: Value = match serde_json::from_str(&reply) {
+        Ok(v) => v,
+        Err(e) => return unavailable(format!("{module}: {e}")),
+    };
+    if v["ok"] != true {
+        return unavailable(v["error"].as_str().unwrap_or(&format!("{module} refused the call")).to_string());
+    }
+    let out = v["body"].as_str().and_then(|s| b64.decode(s).ok()).unwrap_or_default();
+    (v["status"].as_i64().unwrap_or(2) as i32, v["message"].as_str().unwrap_or("").to_string(), out)
+}
+
 #[derive(Default)]
 struct ZebradIpc(std::sync::OnceLock<zebrad_module::ZebradModuleClient>);
-
-/// The node bounds a call at 120 s; the rest is IPC slack.
-const LOCAL_NODE_BUDGET: std::time::Duration = std::time::Duration::from_secs(150);
 
 impl crate::net::ipc::GrpcCall for ZebradIpc {
     fn call(&self, path: &str, body: &[u8]) -> (i32, String, Vec<u8>) {
         use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let unavailable = |e: String| (14, e, Vec::new());
+        let payload = base64::engine::general_purpose::STANDARD.encode(body);
         let client = self.0.get_or_init(zebrad_module::ZebradModuleClient::new);
-        // Async, then wait here: a blocking call waits in a nested event loop on the main
-        // thread, and concurrent ones nest there and return only innermost first.
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        client.grpc_async_with_timeout(path, &b64.encode(body), LOCAL_NODE_BUDGET, move |r| {
-            let _ = tx.send(r);
-        });
-        let reply = match rx.recv_timeout(LOCAL_NODE_BUDGET + std::time::Duration::from_secs(5)) {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => return unavailable(format!("zebrad_module: {e}")),
-            Err(_) => return unavailable("zebrad_module did not answer".into()),
-        };
-        let v: Value = match serde_json::from_str(&reply) {
-            Ok(v) => v,
-            Err(e) => return unavailable(format!("zebrad_module: {e}")),
-        };
-        if v["ok"] != true {
-            return unavailable(v["error"].as_str().unwrap_or("zebrad_module refused the call").to_string());
-        }
-        let out = v["body"].as_str().and_then(|s| b64.decode(s).ok()).unwrap_or_default();
-        (v["status"].as_i64().unwrap_or(2) as i32, v["message"].as_str().unwrap_or("").to_string(), out)
+        ipc_grpc_call(crate::net::ipc::ZEBRAD_MODULE, |tx| {
+            client.grpc_async_with_timeout(path, &payload, LOCAL_NODE_BUDGET, move |r| {
+                let _ = tx.send(r);
+            });
+        })
+    }
+}
+
+#[derive(Default)]
+struct ZakuradIpc(std::sync::OnceLock<zakurad_module::ZakuradModuleClient>);
+
+impl crate::net::ipc::GrpcCall for ZakuradIpc {
+    fn call(&self, path: &str, body: &[u8]) -> (i32, String, Vec<u8>) {
+        use base64::Engine;
+        let payload = base64::engine::general_purpose::STANDARD.encode(body);
+        let client = self.0.get_or_init(zakurad_module::ZakuradModuleClient::new);
+        ipc_grpc_call(crate::net::ipc::ZAKURAD_MODULE, |tx| {
+            client.grpc_async_with_timeout(path, &payload, LOCAL_NODE_BUDGET, move |r| {
+                let _ = tx.send(r);
+            });
+        })
     }
 }
 

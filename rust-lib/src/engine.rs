@@ -22,7 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::jobs::{JobState, Jobs};
 use crate::keys::Phrase;
 use crate::net::client::CallClass;
-use crate::net::ipc::LOCAL_NODE_URL;
+use crate::net::ipc::{is_local_node_url, LOCAL_NODE_URL};
 use crate::net::socks::ProxyAddr;
 use crate::network::ZNetwork;
 use crate::sync::driver::{ErrorSource, Progress, Step, SyncConfig, Syncer, HEAD};
@@ -62,6 +62,21 @@ pub struct Routes {
     /// Each server's operator, so the lookups can go to another one than the direct sync.
     #[serde(default)]
     pub operators: BTreeMap<String, String>,
+    /// True when syncing from a pruned local node (zakurad_module).
+    #[serde(default, rename = "localPruned")]
+    pub local_pruned: bool,
+    /// Lowest retained block height on the pruned local node.
+    #[serde(default, rename = "lowestRetainedHeight")]
+    pub lowest_retained_height: Option<u64>,
+    /// Public fallback servers (over Tor) for historical blocks/tree states below retention.
+    #[serde(default, rename = "fallbackSync")]
+    pub fallback_sync: Vec<String>,
+    /// Public fallback servers (over Tor) for historical tx details below retention.
+    #[serde(default, rename = "fallbackDetails")]
+    pub fallback_details: Vec<String>,
+    /// Public fallback servers (over Tor) for historical transparent address scans below retention.
+    #[serde(default, rename = "fallbackTaddr")]
+    pub fallback_taddr: Vec<String>,
 }
 
 impl Routes {
@@ -76,8 +91,17 @@ impl Routes {
         let broadcast = self.broadcast.clone().unwrap_or_else(|| self.servers.clone());
         let details = self.details.clone().unwrap_or_else(|| self.servers.clone());
         let taddr = self.taddr.clone().unwrap_or_else(|| self.servers.clone());
-        let remote: Vec<&String> =
-            self.servers.iter().chain(&broadcast).chain(&details).chain(&taddr).filter(|s| *s != LOCAL_NODE_URL).collect();
+        let remote: Vec<&String> = self
+            .servers
+            .iter()
+            .chain(&broadcast)
+            .chain(&details)
+            .chain(&taddr)
+            .chain(&self.fallback_sync)
+            .chain(&self.fallback_details)
+            .chain(&self.fallback_taddr)
+            .filter(|s| !is_local_node_url(s))
+            .collect();
         if let Some(bad) = remote.iter().find(|s| !(is_lan_url(s) || s.starts_with("https://") || is_onion_url(s))) {
             return Err(format!("{bad}: servers must be https:// URLs, http:// onion services, or on your own network"));
         }
@@ -93,9 +117,14 @@ impl Routes {
         let proxy = proxy.bypassing(self.direct.iter().cloned()).direct_for(self.direct_for.iter().copied());
         let mut cfg = SyncConfig::new(proxy, self.servers.clone());
         (cfg.details, cfg.taddr) = (details.clone(), taddr.clone());
+        cfg.local_pruned = self.local_pruned;
+        cfg.lowest_retained_height = self.lowest_retained_height;
+        cfg.fallback_sync = self.fallback_sync.clone();
+        cfg.fallback_details = self.fallback_details.clone();
+        cfg.fallback_taddr = self.fallback_taddr.clone();
         // Tips come from the first server. The local node answers in memory and a LAN server is
         // close, so polling them often costs nothing.
-        if self.servers[0] == LOCAL_NODE_URL || is_lan_url(&self.servers[0]) {
+        if is_local_node_url(&self.servers[0]) || is_lan_url(&self.servers[0]) {
             cfg.tip_poll = cfg.tip_poll.min(Duration::from_secs(5));
         }
         // A regtest chain on loopback mines on demand.
@@ -103,8 +132,8 @@ impl Routes {
             cfg.tip_poll = Duration::from_secs(2);
         }
         // Reading from the local node, the servers that send transactions check its chain.
-        if self.servers[0] == LOCAL_NODE_URL {
-            cfg.checkers = broadcast.iter().filter(|s| *s != LOCAL_NODE_URL).cloned().collect();
+        if is_local_node_url(&self.servers[0]) {
+            cfg.checkers = broadcast.iter().filter(|s| !is_local_node_url(s)).cloned().collect();
         }
         cfg.broadcast = broadcast;
         if cfg.proxy.splits() {
@@ -120,7 +149,7 @@ impl Routes {
     fn split_operators(&self, cfg: &mut SyncConfig) {
         use crate::net::client::is_lan_url;
         let first = &cfg.servers[0];
-        if first == LOCAL_NODE_URL || is_lan_url(first) {
+        if is_local_node_url(first) || is_lan_url(first) {
             return;
         }
         let op = |url: &String| self.operators.get(url).unwrap_or(url).to_ascii_lowercase();
@@ -1084,6 +1113,11 @@ mod tests {
             details: None,
             taddr: None,
             operators: BTreeMap::new(),
+            local_pruned: false,
+            lowest_retained_height: None,
+            fallback_sync: vec![],
+            fallback_details: vec![],
+            fallback_taddr: vec![],
         }
     }
 
@@ -1202,6 +1236,26 @@ mod tests {
         let mut r = routes(tor, &[LOCAL_NODE_URL], &[]);
         r.broadcast = Some(vec![]);
         assert!(r.config().unwrap().broadcast.is_empty());
+
+        // Zakura local node + hybrid pruned fallback routes validate over Tor.
+        let zakura = crate::net::ipc::ZAKURA_NODE_URL;
+        let mut zp = routes(tor, &[zakura], &["https://zec.rocks:443"]);
+        zp.local_pruned = true;
+        zp.lowest_retained_height = Some(440_000);
+        zp.fallback_sync = vec!["https://zec.rocks:443".into()];
+        zp.fallback_details = vec!["https://us.zec.stardust.rest:443".into()];
+        zp.fallback_taddr = vec!["https://zec.rocks:443".into()];
+        let cfg = zp.config().unwrap();
+        assert_eq!(cfg.servers[0], zakura);
+        assert!(cfg.local_pruned);
+        assert_eq!(cfg.lowest_retained_height, Some(440_000));
+        assert_eq!(cfg.fallback_sync, vec!["https://zec.rocks:443"]);
+        assert_eq!(cfg.checkers, vec!["https://zec.rocks:443"]);
+        // Remote fallback without Tor proxy is refused cleanly.
+        let mut zp_no_proxy = routes("", &[zakura], &[]);
+        zp_no_proxy.local_pruned = true;
+        zp_no_proxy.fallback_sync = vec!["https://zec.rocks:443".into()];
+        assert!(zp_no_proxy.config().is_err());
     }
 
     #[test]

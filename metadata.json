@@ -13,7 +13,8 @@
     { "name": "tor_module", "version": "~0.2.0" }
   ],
   "optional_dependencies": [
-    { "name": "zebrad_module", "version": "~0.2.0" }
+    { "name": "zebrad_module", "version": "~0.2.0" },
+    { "name": "zakurad_module", "version": "~0.1.0" }
   ],
   "include": [
     "sapling-spend.params",

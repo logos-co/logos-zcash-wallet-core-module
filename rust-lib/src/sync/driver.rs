@@ -28,7 +28,7 @@ use super::enhance::{self, Fetched};
 use super::fetch::{self, Chunk};
 use super::frontier::{self, FrontierError};
 use crate::net::client::{CallClass, NetError};
-use crate::net::ipc::LOCAL_NODE_URL;
+use crate::net::ipc::is_local_node_url;
 use crate::net::socks::{Isolation, ProxyAddr};
 use crate::network::ZNetwork;
 use crate::wallet::Db;
@@ -71,12 +71,35 @@ pub struct SyncConfig {
     /// Shielded outputs per scan call, which bounds how long one step takes.
     pub work_cap: usize,
     pub tip_poll: Duration,
+    /// Active local node is pruned below `lowest_retained_height`.
+    pub local_pruned: bool,
+    pub lowest_retained_height: Option<u64>,
+    /// Public fallback servers (over Tor) for historical sync, details, and taddr queries.
+    pub fallback_sync: Vec<String>,
+    pub fallback_details: Vec<String>,
+    pub fallback_taddr: Vec<String>,
 }
 
 impl SyncConfig {
     pub fn new(proxy: ProxyAddr, servers: Vec<String>) -> Self {
         let (broadcast, details, taddr) = (servers.clone(), servers.clone(), servers.clone());
-        Self { proxy, servers, broadcast, details, taddr, checkers: vec![], parallel: 2, ahead: 24, work_cap: 2_000, tip_poll: Duration::from_secs(30) }
+        Self {
+            proxy,
+            servers,
+            broadcast,
+            details,
+            taddr,
+            checkers: vec![],
+            parallel: 2,
+            ahead: 24,
+            work_cap: 2_000,
+            tip_poll: Duration::from_secs(30),
+            local_pruned: false,
+            lowest_retained_height: None,
+            fallback_sync: vec![],
+            fallback_details: vec![],
+            fallback_taddr: vec![],
+        }
     }
 }
 
@@ -129,14 +152,14 @@ pub enum Step {
 }
 
 enum Msg {
-    Chunk(u32, Result<Chunk, NetError>),
-    /// A cached chunk's missing blocks: chunk start, first height, result.
-    Tail(u32, u32, Result<Vec<CompactBlock>, NetError>),
+    Chunk(u32, bool, Result<Chunk, NetError>),
+    /// A cached chunk's missing blocks: chunk start, first height, from fallback, result.
+    Tail(u32, u32, bool, Result<Vec<CompactBlock>, NetError>),
     /// The server asked, and its answer.
     Tip(String, Result<(u32, LightdInfo), NetError>),
-    Enhanced(TransactionDataRequest, Result<Fetched, NetError>),
-    /// Local node only: an address's transactions up to a height.
-    Received(TransparentAddress, u32, Result<Vec<(Transaction, Option<BlockHeight>)>, NetError>),
+    Enhanced(TransactionDataRequest, bool, Result<Fetched, NetError>),
+    /// Local node only: an address's transactions from `from_h` up to `upto`.
+    Received(TransparentAddress, u32, u32, bool, Result<Vec<(Transaction, Option<BlockHeight>)>, NetError>),
     CrossCheck(Result<CrossCheck, NetError>),
 }
 
@@ -335,6 +358,40 @@ impl Syncer {
         s
     }
 
+    fn lowest_retained(&self) -> Option<u32> {
+        if !self.local() || !self.cfg.local_pruned {
+            return None;
+        }
+        self.cfg.lowest_retained_height.and_then(|h| u32::try_from(h).ok()).filter(|&h| h > 0)
+    }
+
+    fn pick_fallback_sync(&mut self) -> Option<String> {
+        if self.cfg.fallback_sync.is_empty() {
+            return None;
+        }
+        let s = self.cfg.fallback_sync[self.next_server % self.cfg.fallback_sync.len()].clone();
+        self.next_server += 1;
+        Some(s)
+    }
+
+    fn sync_server_for_height(&mut self, first_height: u32) -> (String, bool) {
+        if self.lowest_retained().is_some_and(|floor| first_height < floor) {
+            if let Some(fb) = self.pick_fallback_sync() {
+                return (fb, true);
+            }
+        }
+        (self.server_for(), false)
+    }
+
+    fn pruned_no_fallback_msg(&self) -> String {
+        match self.lowest_retained() {
+            Some(floor) => format!(
+                "your node pruned the chain below block {floor}; to read it, allow the public servers for pruned history (over Tor) in Settings"
+            ),
+            None => "your node pruned this history; to read it, allow the public servers for pruned history (over Tor) in Settings".into(),
+        }
+    }
+
     /// Waits up to `timeout` for a download to land, so an idle loop does not spin.
     pub fn wait(&mut self, db: &mut Db, timeout: Duration) -> Result<(), SyncError> {
         match self.rx.recv_timeout(timeout) {
@@ -430,9 +487,9 @@ impl Syncer {
             return Ok(());
         }
         self.tails_in_flight.insert(start);
-        let (server, proxy, tx) = (self.server_for(), self.cfg.proxy.clone(), self.tx.clone());
+        let ((server, from_fallback), proxy, tx) = (self.sync_server_for_height(have), self.cfg.proxy.clone(), self.tx.clone());
         self.rt.spawn(async move {
-            let _ = tx.send(Msg::Tail(start, have, fetch::fetch_blocks(&server, &proxy, have, tip).await));
+            let _ = tx.send(Msg::Tail(start, have, from_fallback, fetch::fetch_blocks(&server, &proxy, have, tip).await));
         });
         Ok(())
     }
@@ -478,15 +535,31 @@ impl Syncer {
                     }
                 }
             }
-            Msg::Chunk(start, r) => {
-                self.in_flight.remove(&start);
+            Msg::Chunk(start, from_fallback, r) => {
                 match r {
                     Ok(chunk) => {
+                        self.in_flight.remove(&start);
                         self.retry.remove(&start);
                         self.succeed(ErrorSource::Chunk(start));
                         self.store_chunk(chunk)?
                     }
+                    Err(e) if !from_fallback && fetch::is_pruned_error(&e) => {
+                        if let Some(fb) = self.pick_fallback_sync() {
+                            let tip = self.tip.unwrap_or(start + GRID - 1);
+                            let last = if start == grid_floor(tip) { tip } else { start + GRID - 1 };
+                            let (proxy, tx) = (self.cfg.proxy.clone(), self.tx.clone());
+                            self.rt.spawn(async move {
+                                let _ = tx.send(Msg::Chunk(start, true, fetch::fetch_chunk(&fb, &proxy, start, last).await));
+                            });
+                        } else {
+                            self.in_flight.remove(&start);
+                            let failures = self.retry.get(&start).map_or(0, |r| r.0) + 1;
+                            self.retry.insert(start, (failures, Instant::now() + retry_delay(failures)));
+                            self.fail(ErrorSource::Chunk(start), self.pruned_no_fallback_msg());
+                        }
+                    }
                     Err(e) => {
+                        self.in_flight.remove(&start);
                         let failures = self.retry.get(&start).map_or(0, |r| r.0) + 1;
                         tracing::warn!(target: "zcash", "chunk {start}: {e} (failure {failures})");
                         self.retry.insert(start, (failures, Instant::now() + retry_delay(failures)));
@@ -494,20 +567,40 @@ impl Syncer {
                     }
                 }
             }
-            Msg::Enhanced(req, r) => {
-                self.enh_in_flight.remove(&req);
+            Msg::Enhanced(req, from_fallback, r) => {
                 match r {
                     Ok(fetched) => {
+                        self.enh_in_flight.remove(&req);
                         self.succeed(ErrorSource::Details);
                         self.apply_enhancement(db, req, fetched)?
                     }
-                    Err(e) => self.fail(ErrorSource::Details, e),
+                    Err(e) if !from_fallback && fetch::is_pruned_error(&e) => {
+                        let fallbacks = match enhance::class(&req) {
+                            CallClass::Taddr => &self.cfg.fallback_taddr,
+                            _ => &self.cfg.fallback_details,
+                        };
+                        if let (false, Some(tip)) = (fallbacks.is_empty(), self.tip) {
+                            let fb = enhance::pick(fallbacks).to_string();
+                            let (proxy, tx, params) = (self.cfg.proxy.clone(), self.tx.clone(), self.params);
+                            self.rt.spawn(async move {
+                                let r = enhance::fetch(params, &fb, &proxy, &req, tip).await;
+                                let _ = tx.send(Msg::Enhanced(req, true, r));
+                            });
+                        } else {
+                            self.enh_in_flight.remove(&req);
+                            self.fail(ErrorSource::Details, self.pruned_no_fallback_msg());
+                        }
+                    }
+                    Err(e) => {
+                        self.enh_in_flight.remove(&req);
+                        self.fail(ErrorSource::Details, e);
+                    }
                 }
             }
-            Msg::Received(address, upto, r) => {
-                self.t_in_flight.remove(&address);
+            Msg::Received(address, from_h, upto, from_fallback, r) => {
                 match r {
                     Ok(txs) => {
+                        self.t_in_flight.remove(&address);
                         for (tx, height) in &txs {
                             decrypt_and_store_transaction(&self.params, db, tx, *height).map_err(db_err)?;
                         }
@@ -515,7 +608,24 @@ impl Syncer {
                         self.t_failures = 0;
                         self.succeed(ErrorSource::Transparent);
                     }
+                    Err(e) if !from_fallback && fetch::is_pruned_error(&e) => {
+                        if !self.cfg.fallback_taddr.is_empty() {
+                            let fb = enhance::pick(&self.cfg.fallback_taddr).to_string();
+                            let (proxy, tx, params) = (self.cfg.proxy.clone(), self.tx.clone(), self.params);
+                            let addr_str = address.encode(&params);
+                            self.rt.spawn(async move {
+                                let r = enhance::received(params, &fb, &proxy, addr_str, from_h, upto, upto).await;
+                                let _ = tx.send(Msg::Received(address, from_h, upto, true, r));
+                            });
+                        } else {
+                            self.t_in_flight.remove(&address);
+                            self.t_failures += 1;
+                            self.t_pause = Some(Instant::now() + retry_delay(self.t_failures));
+                            self.fail(ErrorSource::Transparent, self.pruned_no_fallback_msg());
+                        }
+                    }
                     Err(e) => {
+                        self.t_in_flight.remove(&address);
                         self.t_failures += 1;
                         tracing::warn!(target: "zcash", "transparent lookup: {e} (failure {})", self.t_failures);
                         self.t_pause = Some(Instant::now() + retry_delay(self.t_failures));
@@ -536,7 +646,7 @@ impl Syncer {
                         self.differed = c.verdict == Verdict::Differs;
                         if self.differed {
                             let at = c.node_tip.min(c.server_tip);
-                            let read = if c.reference == LOCAL_NODE_URL { "your node".to_string() } else { c.reference.clone() };
+                            let read = if is_local_node_url(&c.reference) { "your node".to_string() } else { c.reference.clone() };
                             self.fail(ErrorSource::CrossCheck, format!("{read} and {} have different blocks at {at}: one of them is on a false chain", c.server));
                         } else {
                             self.succeed(ErrorSource::CrossCheck);
@@ -546,16 +656,32 @@ impl Syncer {
                     Err(e) => tracing::warn!(target: "zcash", "cross-check: {e}"),
                 }
             }
-            Msg::Tail(start, first, r) => {
-                self.tails_in_flight.remove(&start);
+            Msg::Tail(start, first, from_fallback, r) => {
                 match r {
                     Ok(blocks) => {
+                        self.tails_in_flight.remove(&start);
                         self.retry.remove(&start);
                         self.succeed(ErrorSource::Tail(start));
                         self.progress.blocks_fetched += blocks.len() as u64;
                         self.cache.insert_blocks(&blocks)?;
                     }
+                    Err(e) if !from_fallback && fetch::is_pruned_error(&e) => {
+                        if let Some(fb) = self.pick_fallback_sync() {
+                            let tip = self.tip.unwrap_or(start + GRID - 1);
+                            let last = if start == grid_floor(tip) { tip } else { start + GRID - 1 };
+                            let (proxy, tx) = (self.cfg.proxy.clone(), self.tx.clone());
+                            self.rt.spawn(async move {
+                                let _ = tx.send(Msg::Tail(start, first, true, fetch::fetch_blocks(&fb, &proxy, first, last).await));
+                            });
+                        } else {
+                            self.tails_in_flight.remove(&start);
+                            let failures = self.retry.get(&start).map_or(0, |r| r.0) + 1;
+                            self.retry.insert(start, (failures, Instant::now() + retry_delay(failures)));
+                            self.fail(ErrorSource::Tail(start), self.pruned_no_fallback_msg());
+                        }
+                    }
                     Err(e) => {
+                        self.tails_in_flight.remove(&start);
                         let failures = self.retry.get(&start).map_or(0, |r| r.0) + 1;
                         tracing::warn!(target: "zcash", "blocks from {first}: {e} (failure {failures})");
                         self.retry.insert(start, (failures, Instant::now() + retry_delay(failures)));
@@ -710,9 +836,9 @@ impl Syncer {
             let have = self.cache.contiguous_end(from)?;
             if have <= last {
                 self.tails_in_flight.insert(start);
-                let (server, proxy, tx) = (self.server_for(), self.cfg.proxy.clone(), self.tx.clone());
+                let ((server, from_fallback), proxy, tx) = (self.sync_server_for_height(have), self.cfg.proxy.clone(), self.tx.clone());
                 self.rt.spawn(async move {
-                    let _ = tx.send(Msg::Tail(start, have, fetch::fetch_blocks(&server, &proxy, have, last).await));
+                    let _ = tx.send(Msg::Tail(start, have, from_fallback, fetch::fetch_blocks(&server, &proxy, have, last).await));
                 });
             }
         }
@@ -735,9 +861,10 @@ impl Syncer {
             }
             let last = if start == tip_chunk { tip } else { start + GRID - 1 };
             self.in_flight.insert(start);
-            let (server, proxy, tx) = (self.server_for(), self.cfg.proxy.clone(), self.tx.clone());
+            let ((server, from_fallback), proxy, tx) =
+                (self.sync_server_for_height(chunk_first(start)), self.cfg.proxy.clone(), self.tx.clone());
             self.rt.spawn(async move {
-                let _ = tx.send(Msg::Chunk(start, fetch::fetch_chunk(&server, &proxy, start, last).await));
+                let _ = tx.send(Msg::Chunk(start, from_fallback, fetch::fetch_chunk(&server, &proxy, start, last).await));
             });
         }
         Ok(())
@@ -765,7 +892,7 @@ impl Syncer {
 
     /// Sends out what the wallet asks to learn, a few at a time.
     fn local(&self) -> bool {
-        self.cfg.servers.first().is_some_and(|s| s == LOCAL_NODE_URL)
+        self.cfg.servers.first().is_some_and(|s| is_local_node_url(s))
     }
 
     fn plan_enhancements(&mut self, db: &Db, tip: u32) -> Result<(), SyncError> {
@@ -782,6 +909,7 @@ impl Syncer {
         let requests = db.transaction_data_requests().map_err(db_err)?;
         self.progress.details_pending = requests.len();
         let now = SystemTime::now();
+        let floor = self.lowest_retained();
         for req in requests {
             if self.enh_in_flight.len() >= at_once {
                 break;
@@ -789,9 +917,19 @@ impl Syncer {
             if self.enh_in_flight.contains(&req) || (!local && enhance::not_before(&req).is_some_and(|t| t > now)) {
                 continue;
             }
-            let servers = match enhance::class(&req) {
-                CallClass::Taddr => &self.cfg.taddr,
-                _ => &self.cfg.details,
+            let proactive_taddr_fb = matches!(
+                &req,
+                TransactionDataRequest::TransactionsInvolvingAddress(r)
+                    if floor.is_some_and(|f| u32::from(r.block_range_start()) < f)
+            ) && !self.cfg.fallback_taddr.is_empty();
+            let (servers, from_fallback) = if proactive_taddr_fb {
+                (&self.cfg.fallback_taddr, true)
+            } else {
+                let list = match enhance::class(&req) {
+                    CallClass::Taddr => &self.cfg.taddr,
+                    _ => &self.cfg.details,
+                };
+                (list, false)
             };
             if servers.is_empty() {
                 continue;
@@ -804,20 +942,21 @@ impl Syncer {
                     tokio::time::sleep(enhance::delay(proxy.splits())).await;
                 }
                 let r = enhance::fetch(params, &server, &proxy, &req, tip).await;
-                let _ = tx.send(Msg::Enhanced(req, r));
+                let _ = tx.send(Msg::Enhanced(req, from_fallback, r));
             });
         }
         Ok(())
     }
 
-    /// The local node's compact blocks carry no transparent data (Zebra 7.0.0-rc.0 ignores
-    /// poolTypes), so funds to the wallet's transparent addresses are looked up there by address.
-    /// At a remote server those lookups would tie the addresses together; this node is ours.
+    /// The local node's compact blocks carry no transparent data, so funds to the wallet's transparent
+    /// addresses are looked up by address. When historical heights fall below a pruned node's retention
+    /// window, route to `fallback_taddr` if configured.
     fn plan_receipts(&mut self, db: &Db, tip: u32, at_once: usize) -> Result<(), SyncError> {
         if self.t_pause.is_some_and(|t| Instant::now() < t) {
             return Ok(());
         }
         let from = self.progress.birthday.max(1);
+        let floor = self.lowest_retained();
         for account in db.get_account_ids().map_err(db_err)? {
             for address in db.get_transparent_receivers(account, true, true).map_err(db_err)?.into_keys().filter_map(|r| r.legacy().copied()) {
                 if self.t_in_flight.len() >= at_once {
@@ -827,10 +966,16 @@ impl Syncer {
                 if checked >= tip || !self.t_in_flight.insert(address) {
                     continue;
                 }
-                let (server, proxy, tx, params) = (self.cfg.servers[0].clone(), self.cfg.proxy.clone(), self.tx.clone(), self.params);
+                let from_h = checked + 1;
+                let (server, from_fallback) = if floor.is_some_and(|f| from_h < f) && !self.cfg.fallback_taddr.is_empty() {
+                    (enhance::pick(&self.cfg.fallback_taddr).to_string(), true)
+                } else {
+                    (self.cfg.servers[0].clone(), false)
+                };
+                let (proxy, tx, params) = (self.cfg.proxy.clone(), self.tx.clone(), self.params);
                 self.rt.spawn(async move {
-                    let r = enhance::received(params, &server, &proxy, address.encode(&params), checked + 1, tip, tip).await;
-                    let _ = tx.send(Msg::Received(address, tip, r));
+                    let r = enhance::received(params, &server, &proxy, address.encode(&params), from_h, tip, tip).await;
+                    let _ = tx.send(Msg::Received(address, from_h, tip, from_fallback, r));
                 });
             }
         }
@@ -1061,5 +1206,45 @@ mod tests {
         assert!(!holds(4_548_999, 4_549_000, Some(4_548_999)));
         assert!(!holds(4_548_993, 4_548_993, Some(4_548_993)));
         assert!(!holds(4_548_993, 4_548_990, Some(4_548_993)));
+    }
+
+    #[test]
+    fn hybrid_pruned_proactive_and_reactive_routing() {
+        let zakura = crate::net::ipc::ZAKURA_NODE_URL;
+        let fallback = "https://testnet.zec.rocks:443";
+        let mut cfg = SyncConfig::new(ProxyAddr::tor(), vec![zakura.into()]);
+        cfg.local_pruned = true;
+        cfg.lowest_retained_height = Some(10_000);
+        cfg.fallback_sync = vec![fallback.into()];
+        cfg.fallback_details = vec![fallback.into()];
+        cfg.fallback_taddr = vec![fallback.into()];
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(BlockCache::open(&dir.path().join("cache"), &[0; 32]).unwrap());
+        let mut syncer = Syncer::new(ZNetwork::Test, cfg, rt.handle().clone(), cache, 1);
+
+        assert!(syncer.local());
+        assert_eq!(syncer.lowest_retained(), Some(10_000));
+        // Below floor: routes proactively to Tor fallback; at/above floor: stays on local zakurad_module.
+        assert_eq!(syncer.sync_server_for_height(5_000), (fallback.into(), true));
+        assert_eq!(syncer.sync_server_for_height(9_999), (fallback.into(), true));
+        assert_eq!(syncer.sync_server_for_height(10_000), (zakura.into(), false));
+        assert_eq!(syncer.sync_server_for_height(12_000), (zakura.into(), false));
+
+        // Reactive detection matches both block & transaction pruned errors from zakurad-c.
+        let pruned_blk = NetError::Status {
+            server: zakura.into(),
+            status: tonic::Status::not_found("block data pruned below retention window"),
+        };
+        let pruned_tx = NetError::Status {
+            server: zakura.into(),
+            status: tonic::Status::not_found("transaction data pruned below retention window"),
+        };
+        let other = NetError::Status { server: zakura.into(), status: tonic::Status::not_found("missing") };
+        assert!(fetch::is_pruned_error(&pruned_blk));
+        assert!(fetch::is_pruned_error(&pruned_tx));
+        assert!(!fetch::is_pruned_error(&other));
+        assert!(syncer.pruned_no_fallback_msg().contains("10000"));
     }
 }
