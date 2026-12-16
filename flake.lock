@@ -6159,11 +6159,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1797433927,
+        "lastModified": 1797436555,
         "narHash": "sha256-owGdDjlWjFNEy6db4ESBEhHHoTtdIPhWMfv7oek2G9Q=",
         "owner": "logos-co",
         "repo": "logos-zebra-nix",
-        "rev": "78c8cbb8d812e3215339f47aa6b67ac2769f7b80",
+        "rev": "2fc359547e956c2cf55e46293a6b6296eb19c57b",
         "type": "github"
       },
       "original": {
@@ -9754,11 +9754,11 @@
         "logos-zebra-nix": "logos-zebra-nix"
       },
       "locked": {
-        "lastModified": 1797433953,
-        "narHash": "sha256-gNwx/RqPrXBiiEdk9HsE0xlAlXCGaVcts1M+hQyezZY=",
+        "lastModified": 1797439223,
+        "narHash": "sha256-zfCTi0fVApytKwASYX5svGmrqtr0m4HLlUk/D04qdgY=",
         "owner": "logos-co",
         "repo": "logos-zebrad-module",
-        "rev": "f6ba6a230b497094dd6e5fd86be98faad0f68638",
+        "rev": "f3a086d709fa672429a5020e4649569d46f63df6",
         "type": "github"
       },
       "original": {
