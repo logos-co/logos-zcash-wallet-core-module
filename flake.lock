@@ -6159,11 +6159,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1797449713,
-        "narHash": "sha256-j+suXDr8XwNqM5Ciu1dCYHENXtiPb/fFUJvjMPavcK8=",
+        "lastModified": 1797454339,
+        "narHash": "sha256-YOitEZFXuDnAWCmVuAwG2SH/IkrNIBsdmMQ4WqtQIGg=",
         "owner": "logos-co",
         "repo": "logos-zakura-nix",
-        "rev": "cffcce8b6079e9ec8be07b46853c84bd3d5b720d",
+        "rev": "c01c80b7b14dbef543def209e4755246a58324de",
         "type": "github"
       },
       "original": {
@@ -9805,11 +9805,11 @@
         "logos-zakura-nix": "logos-zakura-nix"
       },
       "locked": {
-        "lastModified": 1797449736,
-        "narHash": "sha256-5AQEbynrwVjWHjvVkqNDE74NKQh/VnWkdtSVcrVRavo=",
+        "lastModified": 1797459629,
+        "narHash": "sha256-lZ4qI+9EjwM16gT9BxcXINo8eVEghvcYe8OkUtJDni0=",
         "owner": "logos-co",
         "repo": "logos-zakurad-module",
-        "rev": "4317aafdff4dbd2b7b35d1e8921d053d90c6bff1",
+        "rev": "f7ca14c90ede6750d4d4a09e3586ffbdf455b6c9",
         "type": "github"
       },
       "original": {
