@@ -1245,6 +1245,30 @@ mod tests {
         assert!(fetch::is_pruned_error(&pruned_blk));
         assert!(fetch::is_pruned_error(&pruned_tx));
         assert!(!fetch::is_pruned_error(&other));
+        // Zakura's refusal of transparent lookups once pruned storage dropped those indexes.
+        let pruned_taddr = NetError::Status {
+            server: zakura.into(),
+            status: tonic::Status::internal("transparent address and spender indexes are unavailable: this node's state database stopped maintaining them in pruned storage mode with checkpoint sync"),
+        };
+        assert!(fetch::is_pruned_error(&pruned_taddr));
         assert!(syncer.pruned_no_fallback_msg().contains("10000"));
+    }
+
+    #[test]
+    fn a_new_wallet_waits_for_a_syncing_node() {
+        use zcash_client_backend::proto::service::LightdInfo;
+        let info = |estimated_height| LightdInfo { estimated_height, ..Default::default() };
+        // 8,000 of about 3.68M: the start would be millions of blocks below the tip.
+        let e = fetch::still_syncing(8_000, &info(3_680_000)).expect("still syncing");
+        assert!(e.to_string().contains("block 8,000 of about 3,680,000"), "{e}");
+        let e = fetch::still_syncing(400, &info(3_745_800)).expect("still syncing");
+        assert!(e.to_string().contains("block 400 of about 3,745,800"), "{e}");
+        // A synced server's estimate wanders a few blocks either way.
+        assert!(fetch::still_syncing(3_684_877, &info(3_684_880)).is_none());
+        assert!(fetch::still_syncing(3_684_877, &info(3_684_000)).is_none());
+        assert!(fetch::still_syncing(3_684_877, &info(u64::from(3_684_877 + fetch::SYNCING_SLACK))).is_none());
+        assert!(fetch::still_syncing(3_684_877, &info(u64::from(3_684_878 + fetch::SYNCING_SLACK))).is_some());
+        // A server that reports no estimate is taken at its word.
+        assert!(fetch::still_syncing(3_684_877, &info(0)).is_none());
     }
 }
