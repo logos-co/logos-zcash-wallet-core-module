@@ -38,6 +38,21 @@ pub enum NetError {
     NoTor,
     #[error("{0} does not resolve to an address on your network")]
     NotLan(String),
+    #[error("your node is still syncing (block {} of about {}). A new wallet starts at the current block, which your node doesn't have yet: create it once the node has caught up", grouped(*.tip), grouped(*.estimate))]
+    Syncing { tip: u32, estimate: u32 },
+}
+
+/// 3684877 as "3,684,877".
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);

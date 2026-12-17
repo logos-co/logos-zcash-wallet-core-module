@@ -18,10 +18,26 @@ pub(super) fn status(server: &str) -> impl Fn(tonic::Status) -> NetError + '_ {
 /// True when a pruned local node refused a request because the block or tx fell below its
 /// retention window.
 pub fn is_pruned_error(err: &NetError) -> bool {
+    // Zakura words a missing block or transaction as below its window, and refuses transparent
+    // address lookups outright once pruned storage dropped those indexes.
     matches!(
         err,
-        NetError::Status { status, .. } if status.message().to_ascii_lowercase().contains("pruned below retention window")
+        NetError::Status { status, .. } if {
+            let m = status.message().to_ascii_lowercase();
+            m.contains("pruned below retention window") || m.contains("pruned storage mode")
+        }
     )
+}
+
+/// How far a server's own estimate of the network tip may run ahead of its tip before it counts
+/// as still syncing: a synced node's estimate wanders by a few blocks.
+pub const SYNCING_SLACK: u32 = 1000;
+
+/// A server still syncing would give a new wallet a start far below the real tip, and a pruned
+/// one may already have dropped the blocks above it.
+pub fn still_syncing(tip: u32, info: &LightdInfo) -> Option<NetError> {
+    let estimate = u32::try_from(info.estimated_height).unwrap_or(u32::MAX);
+    (estimate > tip.saturating_add(SYNCING_SLACK)).then_some(NetError::Syncing { tip, estimate })
 }
 
 /// Each call of a tip poll gives up after this: polls are 30 s apart, and a stalled one would
@@ -193,7 +209,10 @@ pub async fn start_state(servers: &[String], proxy: &ProxyAddr, head: u32) -> Re
     let mut last = None;
     for server in servers {
         let r = async {
-            let (tip, _) = tip_and_info(server, proxy, Isolation::fresh()).await?;
+            let (tip, info) = tip_and_info(server, proxy, Isolation::fresh()).await?;
+            if let Some(e) = still_syncing(tip, &info) {
+                return Err(e);
+            }
             tree_state(server, proxy, super::cache::grid_floor(tip.saturating_sub(head)) - 1).await
         };
         match r.await {
