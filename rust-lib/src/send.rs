@@ -15,10 +15,11 @@ use zcash_client_backend::data_api::wallet::{
 use zcash_client_backend::data_api::{Account as _, AccountSource, MaxSpendMode, WalletRead};
 use zcash_client_backend::fees::standard::SingleOutputChangeStrategy;
 use zcash_client_backend::fees::{DustOutputPolicy, StandardFeeRule};
-use zcash_client_backend::proposal::Proposal;
+use zcash_client_backend::proposal::{MaxTransactionSize, Proposal};
 use zcash_client_backend::util::SystemClock;
 use zcash_client_backend::wallet::OvkPolicy;
 use zcash_client_sqlite::{AccountUuid, ReceivedNoteId};
+use zcash_keys::address::TransparentReceiver;
 use zcash_keys::keys::{UnifiedAddressRequest, UnifiedSpendingKey};
 use zcash_proofs::prover::LocalTxProver;
 use zcash_protocol::consensus::{BlockHeight, NetworkUpgrade, Parameters};
@@ -150,10 +151,11 @@ pub fn propose_shield(db: &mut Db, params: ZNetwork, account: AccountUuid, addre
         &selector,
         &change,
         threshold,
-        &[taddr],
+        &[TransparentReceiver::Legacy(taddr)],
         account,
         ConfirmationsPolicy::default(),
         zcash_client_backend::data_api::CoinbaseFilter::AllTransparentOutputs,
+        MaxTransactionSize::ZIP_273_DEFAULT,
         None,
     )
     .map(AnyProposal::Shield)
@@ -244,6 +246,7 @@ pub fn propose_migrate_now(db: &mut Db, params: ZNetwork, account: AccountUuid) 
         MaxSpendMode::MaxSpendable,
         ConfirmationsPolicy::default(),
         &LockedInputPolicy::Exclude,
+        MaxTransactionSize::ZIP_273_DEFAULT,
         None,
     )
     .map_err(|e| e.to_string())
@@ -260,7 +263,17 @@ pub fn propose(db: &mut Db, params: ZNetwork, account: AccountUuid, input: &Send
     for pools in [vec![ShieldedPool::Ironwood], vec![ShieldedPool::Sapling], vec![ShieldedPool::Orchard]] {
         let policy = SpendPolicy::shielded_pools(pools);
         match propose_transfer::<_, _, _, _, std::convert::Infallible>(
-            db, &params, account, &selector, &change, req.clone(), ConfirmationsPolicy::default(), &policy, None, None,
+            db,
+            &params,
+            account,
+            &selector,
+            &change,
+            req.clone(),
+            ConfirmationsPolicy::default(),
+            &policy,
+            MaxTransactionSize::ZIP_273_DEFAULT,
+            None,
+            None,
         ) {
             Ok(p) => return Ok(p),
             Err(e) => last_err = e.to_string(),
@@ -268,7 +281,17 @@ pub fn propose(db: &mut Db, params: ZNetwork, account: AccountUuid, input: &Send
     }
     let policy = SpendPolicy::shielded_pools([ShieldedPool::Ironwood, ShieldedPool::Sapling, ShieldedPool::Orchard]);
     let mixed = propose_transfer::<_, _, _, _, std::convert::Infallible>(
-        db, &params, account, &selector, &change, req, ConfirmationsPolicy::default(), &policy, None, None,
+        db,
+        &params,
+        account,
+        &selector,
+        &change,
+        req,
+        ConfirmationsPolicy::default(),
+        &policy,
+        MaxTransactionSize::ZIP_273_DEFAULT,
+        None,
+        None,
     )
     .map_err(|e| e.to_string());
     match mixed {
